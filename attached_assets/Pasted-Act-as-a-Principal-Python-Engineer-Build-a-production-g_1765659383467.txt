@@ -1,0 +1,227 @@
+Act as a Principal Python Engineer. Build a **production-grade Telegram bot on Replit** called **LifeOS Coach**. This must be **fully runnable on Replit** as an always-on background worker.
+
+# GOAL
+Create a “No-BS” executive coaching Telegram bot that:
+- Accepts **text + Telegram voice notes**
+- Uses **Gemini (via `google-genai`)** to:
+  1) transcribe/summarize audio
+  2) extract actionable tasks + produce a coaching response using **STRICT JSON schema output** (Pydantic)
+- Stores **tasks + weekly plan + OS state** persistently (Postgres if available, KV fallback)
+- Enforces execution with a daily scheduled “WAKE UP. TOP 3 TARGETS?” ping
+
+# NON-NEGOTIABLES
+- **DO NOT ASK QUESTIONS.** Generate the full working codebase now.
+- **NEVER hardcode secrets.** Only `os.getenv()`.
+- Create `.env.example` and `.gitignore`.
+- Use **Pydantic** + Gemini **JSON schema structured outputs** for extraction; no “best effort JSON”.
+- Must not crash on malformed model output: retry once, then fail gracefully.
+
+# REPLIT RUNTIME / DEPLOYMENT
+- This is a **background worker**. It does **NOT** listen on `$PORT`.
+- Generate a `.replit` config with:
+  - `[deployment] run = "python3 main.py"`
+  - `ignorePorts = true`
+- Generate `replit.nix` that installs **ffmpeg**.
+
+# STORAGE STRATEGY (MUST IMPLEMENT)
+Implement a `Storage` abstraction so the rest of the app is storage-agnostic:
+1) If `DATABASE_URL` exists -> use Postgres backend (`psycopg2-binary`)
+2) If missing -> fallback to Replit Key-Value store (`from replit import db`)
+3) Both backends store **one JSON state blob per user**.
+
+Also required:
+- **Idempotency / dedupe:** store processed `telegram_message_id` and (for voice) `file_unique_id` to prevent duplicate task creation.
+- **State schema versioning:** `state_version: int` with a `migrate_state()` function.
+- **Atomic updates:** use a per-user in-memory `asyncio.Lock()` to prevent race overwrites.
+
+# TECH STACK
+- Python 3.11+
+- `python-telegram-bot` (v21+, async, ApplicationBuilder)
+- `google-genai` (Gemini SDK)
+- `pydantic` (schemas + validation)
+- `python-dotenv` (local dev only)
+- `replit` (KV fallback)
+- `psycopg2-binary` (Postgres backend)
+- `tenacity` (retry/backoff for Gemini calls)
+
+# AUDIO HANDLING (MUST IMPLEMENT)
+- Telegram voice notes arrive as `.ogg/.oga` (Opus).
+- Download file -> convert via `ffmpeg` using `subprocess` into `/tmp` as `.mp3` (or `.wav`).
+- If ffmpeg missing: return a clear error message and do not crash.
+- Enforce limits:
+  - Max voice duration (e.g., 90 seconds) OR max file size; if too long, reply with a short refusal and ask to shorten.
+- Send audio to Gemini for transcription/summarization, then run extraction on the text.
+- Clean up temp files after processing.
+
+# AUTH (MUST IMPLEMENT)
+- Env var: `AUTHORIZED_USER_IDS` as comma-separated list of numeric Telegram user IDs.
+- If unauthorized, ignore or reply “Not authorized.” (keep it simple).
+
+# BOT PERSONALITY & OUTPUT FORMAT (STRICT)
+Tone: Direct, blunt, high standards. **No insults. No harassment.**
+If user is vague: “That’s not specific enough.”
+
+Every coaching response MUST follow exactly:
+1) BRUTAL TRUTH (1–3 bullets)
+2) THE DECISION (1 sentence)
+3) THIS WEEK (Top 3 measurable outcomes)
+4) TODAY (Next 1–3 actions)
+5) PARKING LOT (explicit not-now list)
+
+# CHALLENGE PROTOCOL (3-STRIKE, MUST PERSIST)
+Persist `strike_count` in state for the current day/session context.
+- Strike 1: “That’s not specific enough.” Ask ONE clarifying question.
+- Strike 2: Force numbers/deadline. Ask ONE question.
+- Strike 3: Give TWO options and force a pick. Do not proceed until choice.
+
+# COMMANDS (MUST IMPLEMENT)
+- /start : onboarding + auth check (store chat_id)
+- /help : command list
+- /setup : guided setup (north star numbers, constraint, timezone, morning time)
+- /status : show weekly top3 + today + active tasks count
+- /dump : user pastes chaos -> triage into tasks + suggested top3 + parking lot
+- /list : list active tasks (max 15) + include inline buttons for Done/Park/Kill per task (callback queries)
+- /done <id> : mark task done
+- /park <id> : park task
+- /kill <id> : kill task
+- /top3 : set weekly outcomes (guided)
+- /review : weekly review (wins/misses/lesson) + reset week
+- /timezone <IANA> : set timezone (e.g., America/New_York)
+- /morningtime HH:MM : set morning ping time
+- /snooze <duration> : pause morning pings (e.g., 2d, 12h)
+- /export : export state JSON (chunk or send as file)
+- /import : accept JSON blob and restore state (validate + migrate)
+- /force_morning : triggers morning message immediately (testing)
+- /ping : health check (“ok”)
+
+# SCHEDULING (MUST IMPLEMENT)
+- Use `python-telegram-bot` JobQueue.
+- Schedule daily job at user’s preferred time (default 06:00) using timezone from state/env.
+- Job sends: “WAKE UP. TOP 3 TARGETS?” and then waits for response.
+- Must not schedule duplicates on restart (dedupe job per user).
+
+# DATA SCHEMA (STATE JSON BLOB)
+Per user, store:
+{
+  "state_version": 1,
+  "profile": {
+    "chat_id": 123,
+    "timezone": "America/New_York",
+    "morning_time": "06:00",
+    "north_star": {
+      "income12m": 0,
+      "profit12m": 0,
+      "savingsTarget": 0,
+      "hoursPerWeek": 0,
+      "familyBlocks": ""
+    },
+    "constraint": ""
+  },
+  "weekly": {
+    "weekOfISO": "YYYY-MM-DD",
+    "top3": [ { "outcome":"", "definition_of_done":"" } ],
+    "domino": "",
+    "scorecard": [ { "metric":"", "target":"", "actual":"", "done": false } ],
+    "stop_doing": [],
+    "parking_lot": []
+  },
+  "daily": {
+    "dateISO": "YYYY-MM-DD",
+    "today_actions": [],
+    "strike_count": 0
+  },
+  "tasks": [
+    { "id":"uuid", "text":"", "domain":"Business", "priority":3, "due_date": null,
+      "status":"active|parked|killed|done", "createdAtISO":"", "source":"text|voice" }
+  ],
+  "dedupe": {
+    "processed_message_ids": [],
+    "processed_voice_file_ids": []
+  },
+  "snooze_until_iso": null
+}
+
+# GEMINI BRAIN (MUST IMPLEMENT)
+Create `src/brain.py` with Pydantic models and strict structured output:
+- Domain enum: Health, Family, Money, Business, Spiritual, Home, Relationships
+- ExtractedTask model: text, domain, priority (1-5), due_date (optional)
+- CoachResponse model:
+  brutal_truth[list[str]],
+  decision[str],
+  this_week[list[str]],
+  today[list[str]],
+  parking_lot[list[str]],
+  tasks[list[ExtractedTask]],
+  needs_clarification[bool],
+  forced_choice_question[Optional[str]]
+
+Functions:
+- `coach_from_text(user_text: str, state: dict) -> CoachResponse`
+- `coach_from_audio(audio_path: str, state: dict) -> CoachResponse`
+Implementation rules:
+- Use Gemini structured output with `response_mime_type="application/json"` and `response_json_schema=CoachResponse.schema()`.
+- If model output invalid: retry once with a stricter instruction, then return a safe fallback message.
+
+# FILE STRUCTURE (MANDATORY)
+/
+  main.py
+  requirements.txt
+  replit.nix
+  .replit
+  .gitignore
+  .env.example
+  README.md
+  src/
+    config.py
+    bot.py
+    brain.py
+    storage.py
+    formatters.py
+    handlers.py
+    utils/
+      audio.py
+      jsonsafe.py
+      text.py
+
+# CONFIG (src/config.py)
+Env vars (required):
+- TELEGRAM_BOT_TOKEN
+- GOOGLE_API_KEY or GEMINI_API_KEY
+- AUTHORIZED_USER_IDS
+- DATABASE_URL (optional)
+Defaults:
+- TIMEZONE default "America/New_York"
+- MORNING_TIME default "06:00"
+- GEMINI_MODEL default "gemini-1.5-flash" (or allow override)
+
+# replit.nix
+Install ffmpeg (use pkgs.ffmpeg).
+
+# requirements.txt
+Pin compatible versions, including:
+- python-telegram-bot>=21
+- google-genai
+- pydantic
+- python-dotenv
+- replit
+- psycopg2-binary
+- tenacity
+
+# README.md (MUST INCLUDE)
+- How to set env vars in Replit Secrets (names only, no values)
+- Click Run instructions
+- Deploy as background worker (no port)
+- Troubleshooting:
+  - missing ffmpeg
+  - missing API key
+  - unauthorized user id
+  - Postgres vs KV fallback behavior
+
+# FINAL OUTPUT REQUIREMENT
+After generating files, print a short checklist:
+1) which env vars to add
+2) click Run
+3) how to test with /start, /setup, /force_morning, sending a voice note
+4) how to deploy as a background worker
+
+OUTPUT THE FULL CODEBASE NOW.
