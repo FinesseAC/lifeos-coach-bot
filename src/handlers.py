@@ -17,6 +17,7 @@ from src.utils.audio import (
     check_voice_limits, is_ffmpeg_available
 )
 from src.utils.text import parse_duration, parse_time, format_task_id_short
+from src.metrics import metrics
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     
     user_id = update.effective_user.id
     chat_id = update.effective_chat.id
+    metrics.record_command("start", user_id)
     
     state = await storage.get_state(user_id, chat_id)
     state["profile"]["chat_id"] = chat_id
@@ -136,12 +138,15 @@ async def handle_task_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         if task.get("id") == task_id:
             if action == "done":
                 task["status"] = "done"
+                metrics.record_task_completed()
                 await query.edit_message_text(f"Marked done: {task.get('text', '')[:50]}")
             elif action == "park":
                 task["status"] = "parked"
+                metrics.record_task_parked()
                 await query.edit_message_text(f"Parked: {task.get('text', '')[:50]}")
             elif action == "kill":
                 task["status"] = "killed"
+                metrics.record_task_killed()
                 await query.edit_message_text(f"Killed: {task.get('text', '')[:50]}")
             break
     
@@ -152,17 +157,20 @@ async def cmd_done(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await check_auth(update):
         return
     
+    user_id = update.effective_user.id
+    metrics.record_command("done", user_id)
+    
     if not context.args:
         await update.message.reply_text("Usage: /done <task_id>")
         return
     
     task_id_prefix = context.args[0].lower()
-    user_id = update.effective_user.id
     state = await storage.get_state(user_id)
     
     for task in state.get("tasks", []):
         if task.get("id", "").lower().startswith(task_id_prefix):
             task["status"] = "done"
+            metrics.record_task_completed()
             await storage.save_state(user_id, state)
             await update.message.reply_text(f"Done: {task.get('text', '')[:100]}")
             return
