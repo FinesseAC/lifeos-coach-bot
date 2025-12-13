@@ -1,15 +1,45 @@
 import json
 import logging
+import asyncio
+import httpx
 from enum import Enum
 from typing import Optional
 from pydantic import BaseModel, Field
-from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+from tenacity import (
+    retry, 
+    stop_after_attempt, 
+    wait_exponential_jitter,
+    retry_if_exception_type,
+    before_sleep_log,
+    RetryError
+)
 from google import genai
 from google.genai import types
+from google.genai.errors import APIError, ClientError, ServerError
 
 from src.config import GEMINI_API_KEY, GEMINI_MODEL
 
 logger = logging.getLogger(__name__)
+
+
+class GeminiRateLimitError(Exception):
+    """Raised when Gemini API rate limit is hit."""
+    pass
+
+
+class GeminiNetworkError(Exception):
+    """Raised for network-related errors."""
+    pass
+
+
+class GeminiTimeoutError(Exception):
+    """Raised when API call times out."""
+    pass
+
+
+class GeminiAPIError(Exception):
+    """Raised for general API errors."""
+    pass
 
 
 class Domain(str, Enum):
@@ -39,6 +69,7 @@ class CoachResponse(BaseModel):
     needs_clarification: bool = Field(default=False, description="True if input was too vague")
     forced_choice_question: Optional[str] = Field(default=None, description="Question for user if clarification needed")
     transcription: Optional[str] = Field(default=None, description="Transcription of audio if applicable")
+    error_message: Optional[str] = Field(default=None, description="Error message if processing failed")
 
 
 SYSTEM_PROMPT = """You are a no-BS executive coach. You are direct, blunt, and hold high standards.
@@ -64,10 +95,58 @@ Always be specific. "Make more money" is not acceptable. "Close 2 deals worth $5
 Return your response as valid JSON matching the CoachResponse schema."""
 
 
+RETRYABLE_EXCEPTIONS = (
+    GeminiRateLimitError,
+    GeminiNetworkError,
+    GeminiTimeoutError,
+    json.JSONDecodeError,
+    ConnectionError,
+    TimeoutError,
+)
+
+API_TIMEOUT_SECONDS = 60
+MAX_RETRIES = 4
+MIN_WAIT_SECONDS = 2
+MAX_WAIT_SECONDS = 60
+
+
 def get_client() -> genai.Client:
     if not GEMINI_API_KEY:
         raise ValueError("GEMINI_API_KEY not set")
     return genai.Client(api_key=GEMINI_API_KEY)
+
+
+def classify_error(error: Exception) -> Exception:
+    """Classify an error into a specific category for proper handling."""
+    error_str = str(error).lower()
+    
+    if isinstance(error, (httpx.TimeoutException, asyncio.TimeoutError)):
+        return GeminiTimeoutError(f"Request timed out: {error}")
+    
+    if isinstance(error, (httpx.ConnectError, httpx.NetworkError, ConnectionError)):
+        return GeminiNetworkError(f"Network error: {error}")
+    
+    if isinstance(error, (APIError, ClientError, ServerError)):
+        if hasattr(error, 'status_code'):
+            if error.status_code == 429:
+                return GeminiRateLimitError(f"Rate limit exceeded: {error}")
+            if error.status_code >= 500:
+                return GeminiNetworkError(f"Server error ({error.status_code}): {error}")
+            if error.status_code == 408:
+                return GeminiTimeoutError(f"Request timeout: {error}")
+    
+    if "rate" in error_str and "limit" in error_str:
+        return GeminiRateLimitError(f"Rate limit: {error}")
+    if "timeout" in error_str:
+        return GeminiTimeoutError(f"Timeout: {error}")
+    if "connect" in error_str or "network" in error_str:
+        return GeminiNetworkError(f"Network: {error}")
+    if "quota" in error_str:
+        return GeminiRateLimitError(f"Quota exceeded: {error}")
+    if "503" in error_str or "502" in error_str or "504" in error_str:
+        return GeminiNetworkError(f"Service unavailable: {error}")
+    
+    return GeminiAPIError(f"API error: {error}")
 
 
 def build_prompt(user_text: str, state: dict, is_audio: bool = False) -> str:
@@ -122,66 +201,57 @@ Respond with coaching advice following the exact format."""
 
 
 @retry(
-    stop=stop_after_attempt(2),
-    wait=wait_exponential(multiplier=1, min=2, max=10),
-    retry=retry_if_exception_type((json.JSONDecodeError, ValueError))
+    stop=stop_after_attempt(MAX_RETRIES),
+    wait=wait_exponential_jitter(initial=MIN_WAIT_SECONDS, max=MAX_WAIT_SECONDS, jitter=2),
+    retry=retry_if_exception_type(RETRYABLE_EXCEPTIONS),
+    before_sleep=before_sleep_log(logger, logging.WARNING),
+    reraise=True
 )
-def _call_gemini(prompt: str, client: genai.Client) -> CoachResponse:
-    response = client.models.generate_content(
-        model=GEMINI_MODEL,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=SYSTEM_PROMPT,
-            response_mime_type="application/json",
-            response_schema=CoachResponse,
-            temperature=0.7,
+def _call_gemini_with_retry(prompt: str, client: genai.Client) -> CoachResponse:
+    """Make a Gemini API call with comprehensive retry logic."""
+    try:
+        response = client.models.generate_content(
+            model=GEMINI_MODEL,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=SYSTEM_PROMPT,
+                response_mime_type="application/json",
+                response_schema=CoachResponse,
+                temperature=0.7,
+            )
         )
-    )
-    
-    text = response.text.strip()
-    
-    try:
-        data = json.loads(text)
-        return CoachResponse(**data)
-    except (json.JSONDecodeError, Exception) as e:
-        logger.warning(f"Failed to parse Gemini response: {e}")
+        
+        if response.text is None:
+            raise GeminiAPIError("Empty response from Gemini API")
+        
+        text = response.text.strip()
+        
+        try:
+            data = json.loads(text)
+            return CoachResponse(**data)
+        except json.JSONDecodeError as e:
+            logger.warning(f"Failed to parse Gemini JSON response: {e}")
+            raise
+            
+    except json.JSONDecodeError:
         raise
-
-
-def _fallback_response(error_msg: str = "") -> CoachResponse:
-    return CoachResponse(
-        brutal_truth=["I couldn't process that properly. Let's try again."],
-        decision="Please rephrase your message clearly.",
-        this_week=[],
-        today=["Send me a clear, specific message about what you're working on."],
-        parking_lot=[],
-        tasks=[],
-        needs_clarification=True,
-        forced_choice_question="What's the ONE thing you need to decide right now?"
-    )
-
-
-async def coach_from_text(user_text: str, state: dict) -> CoachResponse:
-    if not user_text.strip():
-        return _fallback_response("Empty message")
-    
-    try:
-        client = get_client()
-        prompt = build_prompt(user_text, state, is_audio=False)
-        return _call_gemini(prompt, client)
     except Exception as e:
-        logger.error(f"Gemini call failed: {e}")
-        return _fallback_response(str(e))
+        classified = classify_error(e)
+        logger.warning(f"Gemini API error (will retry if possible): {type(classified).__name__}: {classified}")
+        raise classified from e
 
 
-async def coach_from_audio(audio_path: str, state: dict) -> CoachResponse:
+@retry(
+    stop=stop_after_attempt(MAX_RETRIES),
+    wait=wait_exponential_jitter(initial=MIN_WAIT_SECONDS, max=MAX_WAIT_SECONDS, jitter=2),
+    retry=retry_if_exception_type(RETRYABLE_EXCEPTIONS),
+    before_sleep=before_sleep_log(logger, logging.WARNING),
+    reraise=True
+)
+def _transcribe_audio_with_retry(audio_bytes: bytes, client: genai.Client) -> str:
+    """Transcribe audio with comprehensive retry logic."""
     try:
-        client = get_client()
-        
-        with open(audio_path, "rb") as f:
-            audio_bytes = f.read()
-        
-        audio_prompt = "Transcribe this audio message, then provide executive coaching based on what the user said."
+        audio_prompt = "Transcribe this audio message accurately. Return only the transcription text."
         
         response = client.models.generate_content(
             model=GEMINI_MODEL,
@@ -190,25 +260,156 @@ async def coach_from_audio(audio_path: str, state: dict) -> CoachResponse:
                 audio_prompt
             ],
             config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
-                temperature=0.7,
+                temperature=0.3,
             )
         )
         
-        transcription_text = response.text.strip()
+        if response.text is None:
+            raise GeminiAPIError("Empty transcription response")
+        
+        return response.text.strip()
+        
+    except Exception as e:
+        classified = classify_error(e)
+        logger.warning(f"Audio transcription error (will retry if possible): {type(classified).__name__}: {classified}")
+        raise classified from e
+
+
+def _fallback_response(error_msg: str = "", error_type: str = "unknown") -> CoachResponse:
+    """Generate a graceful fallback response when API calls fail."""
+    
+    user_messages = {
+        "rate_limit": "I'm getting too many requests right now. Please wait a minute and try again.",
+        "timeout": "The request took too long. Please try a shorter message or try again.",
+        "network": "I'm having trouble connecting. Please check your connection and try again.",
+        "api": "Something went wrong on my end. Please try again in a moment.",
+        "unknown": "I couldn't process that properly. Let's try again."
+    }
+    
+    message = user_messages.get(error_type, user_messages["unknown"])
+    
+    return CoachResponse(
+        brutal_truth=[message],
+        decision="Please rephrase your message and try again.",
+        this_week=[],
+        today=["Try sending your message again in a moment."],
+        parking_lot=[],
+        tasks=[],
+        needs_clarification=True,
+        forced_choice_question="What's the ONE thing you need to decide right now?",
+        error_message=error_msg if error_msg else None
+    )
+
+
+def _get_error_type(error: Exception) -> str:
+    """Determine the error type for user-friendly messaging."""
+    if isinstance(error, GeminiRateLimitError):
+        return "rate_limit"
+    if isinstance(error, GeminiTimeoutError):
+        return "timeout"
+    if isinstance(error, GeminiNetworkError):
+        return "network"
+    if isinstance(error, GeminiAPIError):
+        return "api"
+    return "unknown"
+
+
+async def coach_from_text(user_text: str, state: dict) -> CoachResponse:
+    """Process text input and return coaching response with full error handling."""
+    if not user_text.strip():
+        return _fallback_response("Empty message", "unknown")
+    
+    try:
+        client = get_client()
+        prompt = build_prompt(user_text, state, is_audio=False)
+        return _call_gemini_with_retry(prompt, client)
+        
+    except RetryError as e:
+        original_error = e.last_attempt.exception() if e.last_attempt else e
+        error_type = _get_error_type(original_error)
+        logger.error(f"Gemini call failed after {MAX_RETRIES} retries: {original_error}")
+        return _fallback_response(str(original_error), error_type)
+        
+    except GeminiRateLimitError as e:
+        logger.error(f"Rate limit hit: {e}")
+        return _fallback_response(str(e), "rate_limit")
+        
+    except GeminiTimeoutError as e:
+        logger.error(f"Request timed out: {e}")
+        return _fallback_response(str(e), "timeout")
+        
+    except GeminiNetworkError as e:
+        logger.error(f"Network error: {e}")
+        return _fallback_response(str(e), "network")
+        
+    except GeminiAPIError as e:
+        logger.error(f"API error: {e}")
+        return _fallback_response(str(e), "api")
+        
+    except ValueError as e:
+        logger.error(f"Configuration error: {e}")
+        return _fallback_response(str(e), "api")
+        
+    except Exception as e:
+        logger.error(f"Unexpected error in coach_from_text: {type(e).__name__}: {e}")
+        return _fallback_response(str(e), "unknown")
+
+
+async def coach_from_audio(audio_path: str, state: dict) -> CoachResponse:
+    """Process audio input and return coaching response with full error handling."""
+    try:
+        client = get_client()
+        
+        with open(audio_path, "rb") as f:
+            audio_bytes = f.read()
+        
+        transcription_text = _transcribe_audio_with_retry(audio_bytes, client)
+        
+        if not transcription_text:
+            return _fallback_response("Could not transcribe audio", "api")
         
         prompt = build_prompt(transcription_text, state, is_audio=True)
-        coach_response = _call_gemini(prompt, client)
+        coach_response = _call_gemini_with_retry(prompt, client)
         coach_response.transcription = transcription_text
         
         return coach_response
         
+    except RetryError as e:
+        original_error = e.last_attempt.exception() if e.last_attempt else e
+        error_type = _get_error_type(original_error)
+        logger.error(f"Audio processing failed after {MAX_RETRIES} retries: {original_error}")
+        return _fallback_response(str(original_error), error_type)
+        
+    except GeminiRateLimitError as e:
+        logger.error(f"Rate limit hit during audio processing: {e}")
+        return _fallback_response(str(e), "rate_limit")
+        
+    except GeminiTimeoutError as e:
+        logger.error(f"Audio processing timed out: {e}")
+        return _fallback_response(str(e), "timeout")
+        
+    except GeminiNetworkError as e:
+        logger.error(f"Network error during audio processing: {e}")
+        return _fallback_response(str(e), "network")
+        
+    except GeminiAPIError as e:
+        logger.error(f"API error during audio processing: {e}")
+        return _fallback_response(str(e), "api")
+        
+    except FileNotFoundError as e:
+        logger.error(f"Audio file not found: {e}")
+        return _fallback_response("Audio file not found", "unknown")
+        
     except Exception as e:
-        logger.error(f"Audio processing failed: {e}")
-        return _fallback_response(str(e))
+        logger.error(f"Unexpected error in coach_from_audio: {type(e).__name__}: {e}")
+        return _fallback_response(str(e), "unknown")
 
 
 async def triage_dump(dump_text: str, state: dict) -> CoachResponse:
+    """Process brain dump with full error handling."""
+    if not dump_text.strip():
+        return _fallback_response("Empty dump", "unknown")
+    
     triage_prompt = f"""The user is doing a brain dump. Triage this chaos into:
 1) Actionable tasks (extract each one with domain, priority 1-5, and due date if mentioned)
 2) Suggested top 3 priorities for this week
@@ -225,7 +426,30 @@ Respond with a full coaching response including all extracted tasks."""
 
     try:
         client = get_client()
-        return _call_gemini(triage_prompt, client)
+        return _call_gemini_with_retry(triage_prompt, client)
+        
+    except RetryError as e:
+        original_error = e.last_attempt.exception() if e.last_attempt else e
+        error_type = _get_error_type(original_error)
+        logger.error(f"Triage failed after {MAX_RETRIES} retries: {original_error}")
+        return _fallback_response(str(original_error), error_type)
+        
+    except GeminiRateLimitError as e:
+        logger.error(f"Rate limit hit during triage: {e}")
+        return _fallback_response(str(e), "rate_limit")
+        
+    except GeminiTimeoutError as e:
+        logger.error(f"Triage timed out: {e}")
+        return _fallback_response(str(e), "timeout")
+        
+    except GeminiNetworkError as e:
+        logger.error(f"Network error during triage: {e}")
+        return _fallback_response(str(e), "network")
+        
+    except GeminiAPIError as e:
+        logger.error(f"API error during triage: {e}")
+        return _fallback_response(str(e), "api")
+        
     except Exception as e:
-        logger.error(f"Triage failed: {e}")
-        return _fallback_response(str(e))
+        logger.error(f"Unexpected error in triage_dump: {type(e).__name__}: {e}")
+        return _fallback_response(str(e), "unknown")
