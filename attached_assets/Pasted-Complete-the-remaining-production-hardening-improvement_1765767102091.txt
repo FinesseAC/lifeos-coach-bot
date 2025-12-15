@@ -1,0 +1,88 @@
+Complete the remaining production hardening improvements. Execute each task thoroughly:
+
+## REMAINING TASKS:
+
+### 7. DATA EXPORT FEATURE (GDPR Compliance)
+Add /export command to handlers.py that:
+- Exports all user data (tasks, profile, settings) as JSON
+- Sends as downloadable file attachment
+- Includes timestamp and data version
+- Add to /help command list
+- Test with sample user data
+
+### 8. IMPROVE /help COMMAND
+Update format_help in formatters.py to include:
+- Voice message limits (90 seconds, 5MB)
+- Rate limiting info (10 commands/min)
+- Available commands grouped by category
+- Examples for complex commands
+- Link to documentation if exists
+
+### 9. ADD LOGGING CONFIGURATION
+Create src/utils/logging_config.py:
+- Environment-based log levels (INFO in dev, WARNING in prod)
+- Structured JSON logging for production
+- Log rotation (max 10MB per file, keep 5 files)
+- Sensitive data masking (API keys, user IDs in logs)
+- Apply to all modules
+
+### 10. DATABASE CONNECTION POOL
+Modify src/storage.py:
+- Make pool size configurable via env var (default 10)
+- Add connection timeout handling (30 seconds)
+- Add health_check() method that tests DB connectivity
+- Add cleanup/close_pool() method for graceful shutdown
+- Log pool statistics to metrics
+
+### 11. VOICE LIMIT DOCUMENTATION
+Update /help and /start commands to mention:
+- "Voice messages: Max 90 seconds and 5MB"
+- Show limits in error messages when exceeded
+- Add to README.md
+
+### 12. TIMEZONE VALIDATION
+In handlers.py /timezone command:
+- Use pytz to validate timezone string
+- Suggest closest matches if invalid
+- Show user's current timezone before changing
+- Add examples: /timezone America/New_York
+
+### 13. ADD TESTS FOR NEW FEATURES
+Create tests for:
+- Rate limiter (test_rate_limiter.py)
+- Input validators (test_validators.py)
+- Metrics HTTP endpoint (test_metrics_endpoint.py)
+- Graceful shutdown behavior
+
+Run all tests: python -m pytest tests/ -v
+
+### 14. UPDATE README.md
+Add sections:
+- Production deployment checklist
+- Monitoring and metrics (Prometheus endpoints)
+- Rate limiting behavior
+- Health check endpoint
+- Graceful shutdown procedure
+- GDPR compliance (data export)
+
+### 15. CREATE .env.example
+Add all required environment variables with descriptions:
+- TELEGRAM_BOT_TOKEN
+- GEMINI_API_KEY
+- AUTHORIZED_USER_IDS
+- DATABASE_URL
+- DB_POOL_SIZE=10
+- METRICS_PORT=8080
+- LOG_LEVEL=INFO
+- TIMEZONE=America/New_York
+- MORNING_TIME=06:00
+
+## EXECUTION REQUIREMENTS:
+- Complete ALL tasks in order
+- Test each feature after implementation
+- Ensure no breaking changes to existing functionality
+- Run all tests before finishing
+- Create checkpoint after completing all tasks
+- Report any errors or blockers immediately
+
+Execute now with autocontinue enabled until 100% complete.

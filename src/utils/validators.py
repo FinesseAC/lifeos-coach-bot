@@ -5,11 +5,11 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-def sanitize_text_input(text: str, max_length: int = 4000) -> str:
-    if not text:
+def sanitize_text_input(text: str | None, max_length: int = 4000) -> str:
+    if text is None or not text:
         return ""
     
-    text = text.strip()[:max_length]
+    text = str(text).strip()[:max_length]
     text = text.replace('\x00', '')
     
     return text

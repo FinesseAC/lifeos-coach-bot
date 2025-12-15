@@ -1,105 +1,155 @@
 # LifeOS Coach - Telegram Bot
 
-A no-BS executive coaching Telegram bot that helps you stay focused, extract actionable tasks, and execute with discipline.
+A production-grade Telegram bot providing "no-BS" executive coaching with AI-powered task extraction and accountability features.
 
 ## Features
 
-- **Text & Voice Support**: Send text messages or voice notes for coaching
-- **Task Extraction**: Automatically extracts actionable tasks from your messages
-- **7 Life Domains**: Tasks categorized into Health, Family, Money, Business, Spiritual, Home, Relationships
-- **Weekly Planning**: Set your top 3 weekly outcomes
-- **Morning Pings**: Daily wake-up reminders at your preferred time
-- **Brain Dumps**: Triage chaos into organized tasks
-- **Persistent Storage**: PostgreSQL or Replit KV fallback
+- **AI Coaching**: Text and voice message analysis using Google Gemini
+- **Task Extraction**: Automatic categorization into 7 life domains
+- **Weekly Planning**: Top 3 outcomes tracking with weekly reviews
+- **Morning Pings**: Daily accountability reminders with timezone support
+- **Brain Dump**: Triage chaotic thoughts into actionable tasks
+- **GDPR Compliant**: Full data export functionality
 
-## Setup on Replit
+## Quick Start
 
-### 1. Add Secrets
+1. Copy `.env.example` to `.env` and configure:
+   ```bash
+   cp .env.example .env
+   ```
 
-Go to the **Secrets** tab (lock icon) and add:
+2. Set required environment variables:
+   - `TELEGRAM_BOT_TOKEN` - Get from [@BotFather](https://t.me/BotFather)
+   - `GEMINI_API_KEY` - Get from [Google AI Studio](https://aistudio.google.com/)
 
-| Secret Name | Description |
-|-------------|-------------|
-| `TELEGRAM_BOT_TOKEN` | Your Telegram bot token from @BotFather |
-| `GEMINI_API_KEY` | Your Google Gemini API key |
-| `AUTHORIZED_USER_IDS` | Comma-separated Telegram user IDs (optional) |
+3. Run the bot:
+   ```bash
+   python main.py
+   ```
 
-### 2. Run the Bot
+## Production Deployment
 
-Click the **Run** button. The bot will start polling for messages.
+### Deployment Checklist
 
-### 3. Test Commands
+- [ ] Set `ENVIRONMENT=production` for structured JSON logging
+- [ ] Configure `AUTHORIZED_USER_IDS` to restrict access
+- [ ] Set up PostgreSQL database with `DATABASE_URL`
+- [ ] Configure monitoring to scrape `/metrics` endpoint
+- [ ] Set up alerts for health check failures
 
-1. Open Telegram and find your bot
-2. Send `/start` to begin
-3. Send `/setup` to configure your goals
-4. Send `/force_morning` to test the morning ping
-5. Send a voice note to test audio transcription
+### Health Check Endpoints
+
+The bot exposes HTTP endpoints on port 8080:
+
+| Endpoint | Description |
+|----------|-------------|
+| `/health` | Component status (bot, database, scheduler) |
+| `/metrics` | Prometheus-format metrics |
+| `/ready` | Kubernetes-style readiness probe |
+
+### Monitoring & Metrics
+
+Prometheus metrics available at `/metrics`:
+
+- `lifeos_uptime_seconds` - Bot uptime
+- `lifeos_api_calls_total` - API calls by operation and status
+- `lifeos_api_response_time_*` - Response time statistics
+- `lifeos_commands_total` - Commands used by type
+- `lifeos_tasks_total` - Task actions (created, completed, parked, killed)
+- `lifeos_messages_total` - Messages processed by type
+- `lifeos_active_users_total` - Unique active users
+
+### Rate Limiting
+
+Built-in protection against abuse:
+
+- **10 commands per minute** per user
+- **5 AI API calls per minute** per user  
+- **30 messages per second** global limit
+- Authorized users bypass rate limits
+
+### Graceful Shutdown
+
+The bot handles SIGTERM and SIGINT signals:
+
+1. Stops accepting new updates
+2. Completes in-flight requests
+3. Closes database connections
+4. Shuts down HTTP server
+5. Exits cleanly
+
+For Kubernetes/Docker:
+```yaml
+terminationGracePeriodSeconds: 30
+```
+
+### GDPR Compliance
+
+Users can export all their data using `/export`:
+- Complete task history
+- Profile and settings
+- Timestamps and versioning
+- Downloadable JSON file
 
 ## Commands
 
 | Command | Description |
 |---------|-------------|
-| `/start` | Begin or restart |
+| `/start` | Begin coaching |
 | `/help` | Show all commands |
-| `/setup` | Configure North Star goals |
-| `/status` | Show weekly top 3 and stats |
-| `/dump <text>` | Brain dump for triage |
-| `/list` | List active tasks with actions |
-| `/done <id>` | Mark task done |
-| `/park <id>` | Park a task for later |
-| `/kill <id>` | Remove a task |
-| `/top3 <outcomes>` | Set weekly outcomes (separate with `|`) |
+| `/setup` | Configure goals |
+| `/status` | View current status |
+| `/list` | List active tasks |
+| `/done <id>` | Complete a task |
+| `/park <id>` | Park for later |
+| `/kill <id>` | Delete a task |
+| `/dump <text>` | Brain dump triage |
+| `/top3` | Set weekly outcomes |
 | `/review` | Weekly review |
-| `/timezone <tz>` | Set timezone (e.g., America/New_York) |
-| `/morningtime HH:MM` | Set wake-up time |
-| `/snooze <duration>` | Pause pings (e.g., 2d, 12h) |
-| `/export` | Export state as JSON |
-| `/import <json>` | Import state |
-| `/force_morning` | Test morning message |
-| `/ping` | Health check |
+| `/timezone` | Set timezone |
+| `/morningtime` | Set wake-up time |
+| `/snooze` | Pause notifications |
+| `/export` | Download your data |
+| `/health` | Bot status (admin) |
 
-## Deployment as Background Worker
+## Voice Messages
 
-This bot runs as a **background worker** (no web port). To deploy:
+- Maximum duration: 90 seconds
+- Maximum file size: 5MB
+- Supported format: OGG/Opus (Telegram native)
+- Requires ffmpeg for conversion
 
-1. Go to **Deployments** tab
-2. Select **Background Worker** type
-3. Click **Deploy**
+## Development
 
-The bot will run continuously without needing a web server.
+### Running Tests
 
-## Troubleshooting
+```bash
+python -m pytest tests/ -v
+```
 
-### Missing ffmpeg
-If voice notes fail, ffmpeg should be auto-installed. Check the console for errors.
-
-### Missing API Key
-Ensure `GEMINI_API_KEY` or `GOOGLE_API_KEY` is set in Secrets.
-
-### Unauthorized User
-If you get "Not authorized", add your Telegram user ID to `AUTHORIZED_USER_IDS`.
-Find your ID by messaging @userinfobot on Telegram.
-
-### PostgreSQL vs KV
-- If `DATABASE_URL` exists: Uses PostgreSQL (recommended)
-- If missing: Falls back to Replit KV store
-
-## Architecture
+### Project Structure
 
 ```
-main.py              # Entry point
-src/
-  config.py          # Environment variables
-  bot.py             # Telegram bot setup
-  brain.py           # Gemini AI integration
-  storage.py         # Dual-backend storage
-  handlers.py        # Command handlers
-  formatters.py      # Response formatting
-  utils/
-    audio.py         # Voice note processing
-    jsonsafe.py      # Safe JSON handling
-    text.py          # Text utilities
+├── main.py                 # Entry point with HTTP server
+├── src/
+│   ├── bot.py             # Telegram bot configuration
+│   ├── handlers.py        # Command and message handlers
+│   ├── brain.py           # Gemini AI integration
+│   ├── storage.py         # PostgreSQL/KV storage
+│   ├── scheduler.py       # Morning ping scheduling
+│   ├── metrics.py         # Prometheus metrics
+│   ├── formatters.py      # Message formatting
+│   ├── config.py          # Configuration
+│   ├── middleware/
+│   │   └── rate_limiter.py
+│   └── utils/
+│       ├── validators.py
+│       ├── audio.py
+│       ├── text.py
+│       └── logging_config.py
+└── tests/
+    ├── test_rate_limiter.py
+    └── test_validators.py
 ```
 
 ## License

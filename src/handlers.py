@@ -323,24 +323,36 @@ async def cmd_timezone(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if not await check_auth(update):
         return
     
+    user_id = update.effective_user.id
+    state = await storage.get_state(user_id)
+    current_tz = state.get("profile", {}).get("timezone", "Not set")
+    
     if not context.args:
         await update.message.reply_text(
+            f"Current timezone: {current_tz}\n\n"
             "Usage: /timezone <IANA timezone>\n"
             "Example: /timezone America/New_York\n"
-            "Example: /timezone Europe/London"
+            "Example: /timezone Europe/London\n"
+            "Example: /timezone Asia/Tokyo"
         )
         return
     
-    tz = context.args[0]
-    user_id = update.effective_user.id
+    tz_input = context.args[0]
+    
+    from src.utils.validators import validate_timezone
+    valid, result = validate_timezone(tz_input)
+    
+    if not valid:
+        await update.message.reply_text(f"Current: {current_tz}\n\n{result}")
+        return
     
     def updater(state):
-        state["profile"]["timezone"] = tz
+        state["profile"]["timezone"] = tz_input
         return state
     
     state = await storage.update_state(user_id, update.effective_chat.id, updater)
     await reschedule_user_morning_job(user_id, state)
-    await update.message.reply_text(f"Timezone set to: {tz}")
+    await update.message.reply_text(f"Timezone updated: {current_tz} → {tz_input}")
 
 
 async def cmd_morningtime(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -405,18 +417,34 @@ async def cmd_export(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
     
     user_id = update.effective_user.id
+    metrics.record_command("export", user_id)
+    
     state = await storage.get_state(user_id)
     
-    state_json = json.dumps(state, indent=2, ensure_ascii=False)
+    export_data = {
+        "export_info": {
+            "exported_at": datetime.utcnow().isoformat() + "Z",
+            "user_id": user_id,
+            "data_version": state.get("state_version", 1),
+            "format_version": "1.0"
+        },
+        "user_data": state
+    }
     
-    if len(state_json) > 4000:
-        from io import BytesIO
-        file_bytes = state_json.encode('utf-8')
-        bio = BytesIO(file_bytes)
-        bio.name = "lifeos_state.json"
-        await update.message.reply_document(bio, filename="lifeos_state.json")
-    else:
-        await update.message.reply_text(f"```json\n{state_json}\n```", parse_mode="Markdown")
+    state_json = json.dumps(export_data, indent=2, ensure_ascii=False)
+    
+    from io import BytesIO
+    file_bytes = state_json.encode('utf-8')
+    bio = BytesIO(file_bytes)
+    timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+    filename = f"lifeos_export_{timestamp}.json"
+    bio.name = filename
+    
+    await update.message.reply_document(
+        bio, 
+        filename=filename,
+        caption=f"Your LifeOS data export (GDPR compliant)\nExported: {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}"
+    )
 
 
 async def cmd_import(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

@@ -151,32 +151,56 @@ def format_weekly_review(state: dict) -> str:
 
 
 def format_help() -> str:
-    return """LIFEOS COACH COMMANDS:
+    return """LIFEOS COACH - COMMAND REFERENCE
 
-/start - Begin or restart
-/help - Show this help
-/setup - Configure your North Star goals
-/status - Show weekly top 3, today's tasks, and stats
+GETTING STARTED:
+  /start - Begin or restart your coaching
+  /help - Show this help message
+  /setup - Configure your North Star goals
+  /status - Show weekly top 3, today's tasks, and stats
 
-/dump - Brain dump chaos for triage
-/list - List active tasks with actions
-/done <id> - Mark task done
-/park <id> - Park a task for later  
-/kill <id> - Remove a task
+TASK MANAGEMENT:
+  /list - List active tasks with quick actions
+  /done <id> - Mark a task complete
+    Example: /done a1b2
+  /park <id> - Move task to parking lot
+  /kill <id> - Delete a task permanently
+  /dump <text> - Brain dump for AI triage
+    Example: /dump call mom, finish report, buy groceries
 
-/top3 - Set weekly outcomes
-/review - Weekly review and reset
+WEEKLY PLANNING:
+  /top3 <outcomes> - Set weekly goals (separate with |)
+    Example: /top3 Close Acme deal | Ship v2.0 | Quarterly review
+  /review - Weekly review and reflection
 
-/timezone <IANA> - Set timezone (e.g., America/New_York)
-/morningtime HH:MM - Set wake-up ping time
-/snooze <duration> - Pause pings (e.g., 2d, 12h)
-/force_morning - Test morning message
+SCHEDULE & NOTIFICATIONS:
+  /timezone <IANA> - Set your timezone
+    Example: /timezone America/New_York
+    Example: /timezone Europe/London
+  /morningtime HH:MM - Set daily wake-up ping
+    Example: /morningtime 06:30
+  /snooze <duration> - Pause notifications
+    Example: /snooze 2d (2 days)
+    Example: /snooze 4h (4 hours)
+  /force_morning - Test morning ping message
 
-/export - Export your state as JSON
-/import - Import state from JSON
-/ping - Health check
+DATA & EXPORT:
+  /export - Download all your data (GDPR compliant)
+  /import <json> - Restore from backup
 
-Just send me text or voice to get coaching."""
+SYSTEM:
+  /ping - Check bot is alive
+  /health - Bot health status (admin only)
+
+VOICE MESSAGES:
+  Send voice notes up to 90 seconds (max 5MB).
+  The AI will transcribe and analyze your audio.
+
+RATE LIMITS:
+  10 commands per minute to prevent abuse.
+  Voice messages count toward this limit.
+
+Just send text or voice - I'll coach you through it."""
 
 
 def format_morning_ping() -> str:
