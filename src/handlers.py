@@ -18,7 +18,7 @@ from src.utils.audio import (
 )
 from src.utils.text import parse_duration, parse_time, format_task_id_short
 from src.metrics import metrics
-from src.bot import reschedule_user_morning_job
+from src.scheduler import reschedule_user_morning_job
 
 logger = logging.getLogger(__name__)
 
