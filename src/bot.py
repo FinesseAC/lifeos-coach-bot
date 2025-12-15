@@ -33,7 +33,7 @@ def create_application() -> Application:
         cmd_start, cmd_help, cmd_ping, cmd_status, cmd_list,
         cmd_done, cmd_park, cmd_kill, cmd_dump, cmd_setup, cmd_top3,
         cmd_review, cmd_timezone, cmd_morningtime, cmd_snooze,
-        cmd_export, cmd_import, cmd_force_morning,
+        cmd_export, cmd_import, cmd_force_morning, cmd_health,
         handle_text_message, handle_voice_message, handle_task_callback
     )
     
@@ -60,6 +60,7 @@ def create_application() -> Application:
     app.add_handler(CommandHandler("export", cmd_export))
     app.add_handler(CommandHandler("import", cmd_import))
     app.add_handler(CommandHandler("force_morning", cmd_force_morning))
+    app.add_handler(CommandHandler("health", cmd_health))
     
     app.add_handler(CallbackQueryHandler(handle_task_callback))
     

@@ -1,11 +1,14 @@
 import logging
-from datetime import time
+from datetime import time, datetime
 import pytz
 from telegram.ext import Application, ContextTypes
+from telegram.error import TelegramError, RetryAfter, NetworkError
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 
 from src.config import DEFAULT_TIMEZONE, DEFAULT_MORNING_TIME
 from src.storage import storage
 from src.formatters import format_morning_ping
+from src.metrics import metrics
 
 logger = logging.getLogger(__name__)
 
@@ -13,8 +16,17 @@ _scheduled_jobs: dict[int, str] = {}
 _app_instance: Application | None = None
 
 
+@retry(
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=2, max=30),
+    retry=retry_if_exception_type((NetworkError, RetryAfter)),
+    reraise=True
+)
+async def _send_morning_ping_with_retry(bot, chat_id: int, message: str) -> None:
+    await bot.send_message(chat_id=chat_id, text=message)
+
+
 async def morning_ping_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    from datetime import datetime
     user_id = context.job.data.get("user_id")
     if not user_id:
         return
@@ -34,9 +46,18 @@ async def morning_ping_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             logger.warning(f"No chat_id for user {user_id}")
             return
         
-        await context.bot.send_message(chat_id=chat_id, text=format_morning_ping())
+        await _send_morning_ping_with_retry(
+            context.bot, 
+            chat_id, 
+            format_morning_ping()
+        )
+        metrics.record_morning_ping()
         logger.info(f"Sent morning ping to user {user_id}")
         
+    except RetryAfter as e:
+        logger.warning(f"Rate limited sending ping to {user_id}, retry after {e.retry_after}s")
+    except TelegramError as e:
+        logger.error(f"Telegram error sending ping to {user_id}: {e}")
     except Exception as e:
         logger.error(f"Failed to send morning ping to {user_id}: {e}")
 

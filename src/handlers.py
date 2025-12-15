@@ -453,6 +453,53 @@ async def cmd_force_morning(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     await update.message.reply_text(format_morning_ping())
 
 
+async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not await check_auth(update):
+        return
+    
+    user_id = update.effective_user.id
+    if AUTHORIZED_USER_IDS and user_id not in AUTHORIZED_USER_IDS:
+        await update.message.reply_text("Admin only command.")
+        return
+    
+    from src.scheduler import get_scheduled_jobs_count
+    from src.middleware.rate_limiter import rate_limiter
+    
+    uptime = metrics.get_uptime_seconds()
+    uptime_str = f"{int(uptime // 3600)}h {int((uptime % 3600) // 60)}m"
+    
+    engagement = metrics.get_engagement_metrics()
+    api_metrics = metrics.get_api_metrics()
+    rate_stats = rate_limiter.get_stats()
+    
+    lines = [
+        "BOT HEALTH STATUS",
+        "",
+        f"Uptime: {uptime_str}",
+        f"Scheduled jobs: {get_scheduled_jobs_count()}",
+        "",
+        "ENGAGEMENT:",
+        f"  Active users: {engagement.get('unique_active_users', 0)}",
+        f"  Commands: {engagement.get('total_commands', 0)}",
+        f"  Tasks created: {engagement.get('tasks_created', 0)}",
+        f"  Tasks completed: {engagement.get('tasks_completed', 0)}",
+        f"  Voice messages: {engagement.get('voice_messages_processed', 0)}",
+        "",
+        "RATE LIMITER:",
+        f"  Tracked users: {rate_stats.get('active_users', 0)}",
+        f"  Commands tracked: {rate_stats.get('total_commands_tracked', 0)}",
+    ]
+    
+    if api_metrics:
+        lines.append("")
+        lines.append("API METRICS:")
+        for op, data in api_metrics.items():
+            if isinstance(data, dict):
+                lines.append(f"  {op}: {data.get('total_calls', 0)} calls, {data.get('success_rate_percent', 0):.0f}% success")
+    
+    await update.message.reply_text("\n".join(lines))
+
+
 async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await check_auth(update):
         return

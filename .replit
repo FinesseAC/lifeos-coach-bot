@@ -34,3 +34,7 @@ outputType = "console"
 deploymentTarget = "vm"
 run = ["python", "main.py"]
 ignorePorts = true
+
+[[ports]]
+localPort = 8080
+externalPort = 80
