@@ -18,6 +18,7 @@ from src.utils.audio import (
 )
 from src.utils.text import parse_duration, parse_time, format_task_id_short
 from src.metrics import metrics
+from src.bot import reschedule_user_morning_job
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,8 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     state = await storage.get_state(user_id, chat_id)
     state["profile"]["chat_id"] = chat_id
     await storage.save_state(user_id, state)
+    
+    await reschedule_user_morning_job(user_id, state)
     
     await update.message.reply_text(
         f"Welcome to LifeOS Coach.\n\n"
@@ -335,7 +338,8 @@ async def cmd_timezone(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         state["profile"]["timezone"] = tz
         return state
     
-    await storage.update_state(user_id, update.effective_chat.id, updater)
+    state = await storage.update_state(user_id, update.effective_chat.id, updater)
+    await reschedule_user_morning_job(user_id, state)
     await update.message.reply_text(f"Timezone set to: {tz}")
 
 
@@ -363,7 +367,8 @@ async def cmd_morningtime(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         state["profile"]["morning_time"] = formatted
         return state
     
-    await storage.update_state(user_id, update.effective_chat.id, updater)
+    state = await storage.update_state(user_id, update.effective_chat.id, updater)
+    await reschedule_user_morning_job(user_id, state)
     await update.message.reply_text(f"Morning ping time set to: {formatted}")
 
 

@@ -20,7 +20,8 @@ from src.handlers import (
 
 logger = logging.getLogger(__name__)
 
-_scheduled_jobs: set[int] = set()
+_scheduled_jobs: dict[int, str] = {}
+_app_instance: Application | None = None
 
 
 async def morning_ping_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -58,13 +59,21 @@ def parse_morning_time(time_str: str) -> tuple[int, int]:
         return 6, 0
 
 
-async def schedule_morning_job(app: Application, user_id: int, state: dict) -> None:
-    if user_id in _scheduled_jobs:
-        return
-    
+async def schedule_morning_job(app: Application, user_id: int, state: dict, force_reschedule: bool = False) -> None:
     profile = state.get("profile", {})
     tz_name = profile.get("timezone", DEFAULT_TIMEZONE)
     morning_time_str = profile.get("morning_time", DEFAULT_MORNING_TIME)
+    
+    schedule_key = f"{tz_name}_{morning_time_str}"
+    
+    if user_id in _scheduled_jobs and not force_reschedule:
+        if _scheduled_jobs[user_id] == schedule_key:
+            return
+    
+    job_name = f"morning_ping_{user_id}"
+    existing_jobs = app.job_queue.get_jobs_by_name(job_name)
+    for job in existing_jobs:
+        job.schedule_removal()
     
     try:
         tz = pytz.timezone(tz_name)
@@ -79,14 +88,24 @@ async def schedule_morning_job(app: Application, user_id: int, state: dict) -> N
         morning_ping_job,
         time=job_time,
         data={"user_id": user_id},
-        name=f"morning_ping_{user_id}"
+        name=job_name
     )
     
-    _scheduled_jobs.add(user_id)
+    _scheduled_jobs[user_id] = schedule_key
     logger.info(f"Scheduled morning ping for user {user_id} at {morning_time_str} {tz_name}")
 
 
+async def reschedule_user_morning_job(user_id: int, state: dict) -> None:
+    global _app_instance
+    if _app_instance is None:
+        logger.warning(f"Cannot reschedule job for user {user_id}: app not initialized")
+        return
+    await schedule_morning_job(_app_instance, user_id, state, force_reschedule=True)
+
+
 async def post_init(app: Application) -> None:
+    global _app_instance
+    _app_instance = app
     logger.info("Bot starting up, scheduling existing user jobs...")
     
     try:

@@ -2,11 +2,14 @@ import json
 import asyncio
 from abc import ABC, abstractmethod
 from typing import Any
+from concurrent.futures import ThreadPoolExecutor
 import logging
 
 from src.config import DATABASE_URL, STATE_VERSION, get_default_state
 
 logger = logging.getLogger(__name__)
+
+_executor = ThreadPoolExecutor(max_workers=4)
 
 _user_locks: dict[int, asyncio.Lock] = {}
 
@@ -55,12 +58,15 @@ class PostgresBackend(StorageBackend):
     def __init__(self, database_url: str):
         self.database_url = database_url
         self._initialized = False
+        self._init_lock = asyncio.Lock()
     
-    async def _ensure_table(self):
+    def _sync_ensure_table(self):
         if self._initialized:
             return
         
         import psycopg2
+        conn = None
+        cur = None
         try:
             conn = psycopg2.connect(self.database_url)
             cur = conn.cursor()
@@ -72,24 +78,35 @@ class PostgresBackend(StorageBackend):
                 )
             """)
             conn.commit()
-            cur.close()
-            conn.close()
             self._initialized = True
             logger.info("PostgreSQL table initialized")
         except Exception as e:
             logger.error(f"Failed to initialize PostgreSQL: {e}")
             raise
+        finally:
+            if cur:
+                cur.close()
+            if conn:
+                conn.close()
     
-    async def get_state(self, user_id: int) -> dict | None:
-        await self._ensure_table()
+    async def _ensure_table(self):
+        if self._initialized:
+            return
+        async with self._init_lock:
+            if self._initialized:
+                return
+            loop = asyncio.get_event_loop()
+            await loop.run_in_executor(_executor, self._sync_ensure_table)
+    
+    def _sync_get_state(self, user_id: int) -> dict | None:
         import psycopg2
+        conn = None
+        cur = None
         try:
             conn = psycopg2.connect(self.database_url)
             cur = conn.cursor()
             cur.execute("SELECT state_json FROM user_states WHERE user_id = %s", (user_id,))
             row = cur.fetchone()
-            cur.close()
-            conn.close()
             
             if row:
                 state = row[0] if isinstance(row[0], dict) else json.loads(row[0])
@@ -98,10 +115,21 @@ class PostgresBackend(StorageBackend):
         except Exception as e:
             logger.error(f"Failed to get state for user {user_id}: {e}")
             return None
+        finally:
+            if cur:
+                cur.close()
+            if conn:
+                conn.close()
     
-    async def save_state(self, user_id: int, state: dict) -> bool:
+    async def get_state(self, user_id: int) -> dict | None:
         await self._ensure_table()
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(_executor, self._sync_get_state, user_id)
+    
+    def _sync_save_state(self, user_id: int, state: dict) -> bool:
         import psycopg2
+        conn = None
+        cur = None
         try:
             conn = psycopg2.connect(self.database_url)
             cur = conn.cursor()
@@ -112,42 +140,68 @@ class PostgresBackend(StorageBackend):
                 DO UPDATE SET state_json = EXCLUDED.state_json, updated_at = CURRENT_TIMESTAMP
             """, (user_id, json.dumps(state)))
             conn.commit()
-            cur.close()
-            conn.close()
             return True
         except Exception as e:
             logger.error(f"Failed to save state for user {user_id}: {e}")
             return False
+        finally:
+            if cur:
+                cur.close()
+            if conn:
+                conn.close()
     
-    async def delete_state(self, user_id: int) -> bool:
+    async def save_state(self, user_id: int, state: dict) -> bool:
         await self._ensure_table()
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(_executor, self._sync_save_state, user_id, state)
+    
+    def _sync_delete_state(self, user_id: int) -> bool:
         import psycopg2
+        conn = None
+        cur = None
         try:
             conn = psycopg2.connect(self.database_url)
             cur = conn.cursor()
             cur.execute("DELETE FROM user_states WHERE user_id = %s", (user_id,))
             conn.commit()
-            cur.close()
-            conn.close()
             return True
         except Exception as e:
             logger.error(f"Failed to delete state for user {user_id}: {e}")
             return False
+        finally:
+            if cur:
+                cur.close()
+            if conn:
+                conn.close()
     
-    async def list_users(self) -> list[int]:
+    async def delete_state(self, user_id: int) -> bool:
         await self._ensure_table()
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(_executor, self._sync_delete_state, user_id)
+    
+    def _sync_list_users(self) -> list[int]:
         import psycopg2
+        conn = None
+        cur = None
         try:
             conn = psycopg2.connect(self.database_url)
             cur = conn.cursor()
             cur.execute("SELECT user_id FROM user_states")
             rows = cur.fetchall()
-            cur.close()
-            conn.close()
             return [row[0] for row in rows]
         except Exception as e:
             logger.error(f"Failed to list users: {e}")
             return []
+        finally:
+            if cur:
+                cur.close()
+            if conn:
+                conn.close()
+    
+    async def list_users(self) -> list[int]:
+        await self._ensure_table()
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(_executor, self._sync_list_users)
 
 
 class KVBackend(StorageBackend):
